@@ -20,3 +20,4 @@ data/media/
 # OS artifacts
 .DS_Store
 Thumbs.db
+analytics/output/*.png

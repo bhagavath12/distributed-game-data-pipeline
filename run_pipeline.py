@@ -23,6 +23,7 @@ def main():
     run_step("1. Scrape Storefronts", [py, "scraper.py", "--limit", str(args.limit)])
     run_step("2. Upload Raw Data & Media to HDFS", [py, "storage/hdfs_client.py"])
     run_step("3. Distributed Spark ETL -> PostgreSQL", [py, "etl/spark_etl.py"])
+    run_step("4. Generate Analytics Charts", [py, "analytics/visualize.py"])
     print("\n[SUCCESS] End-to-end pipeline finished.")
 
 
