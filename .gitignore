@@ -1,0 +1,22 @@
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Machine-specific environment variables
+.env
+
+# Scraped local data & media (stored in HDFS instead of Git)
+data/raw/
+data/media/
+
+# Jupyter & IDE files
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# OS artifacts
+.DS_Store
+Thumbs.db

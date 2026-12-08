@@ -1,0 +1,81 @@
+services:
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: always
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    environment:
+      - CLUSTER_NAME=de-cluster
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=4
+      - HDFS_CONF_dfs_permissions_enabled=false
+      - HDFS_CONF_dfs_namenode_datanode_registration_ip___hostname___check=false
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode1
+    restart: always
+    depends_on:
+      - namenode
+    ports:
+      - "9864:9864"
+      - "9866:9866"
+      - "9867:9867"
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+      - HDFS_CONF_dfs_replication=4
+      - HDFS_CONF_dfs_permissions_enabled=false
+      - HDFS_CONF_dfs_datanode_address=100.72.241.126:9866
+      - HDFS_CONF_dfs_datanode_http_address=100.72.241.126:9864
+      - HDFS_CONF_dfs_datanode_ipc_address=100.72.241.126:9867
+    volumes:
+      - hadoop_datanode:/hadoop/dfs/data
+
+  spark-master:
+    image: apache/spark:3.5.3-python3
+    container_name: spark-master
+    restart: always
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    environment:
+      - SPARK_PUBLIC_DNS=100.72.241.126
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host 0.0.0.0 --port 7077 --webui-port 8080
+
+  spark-worker:
+    image: apache/spark:3.5.3-python3
+    container_name: spark-worker1
+    restart: always
+    depends_on:
+      - spark-master
+    ports:
+      - "8081:8081"
+    environment:
+      - SPARK_PUBLIC_DNS=100.72.241.126
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2g
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host 0.0.0.0 --webui-port 8081 spark://100.72.241.126:7077
+
+  postgres:
+    image: postgres:15
+    container_name: project_postgres
+    restart: always
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=admin
+      - POSTGRES_PASSWORD=adminpassword
+      - POSTGRES_DB=project_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  hadoop_namenode:
+  hadoop_datanode:
+  postgres_data:
+
