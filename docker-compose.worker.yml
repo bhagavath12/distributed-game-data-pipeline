@@ -3,14 +3,12 @@ services:
     image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
     container_name: hadoop-worker
     restart: always
-    ports:
-      - "9864:9864"
-      - "9866:9866"
-      - "9867:9867"
+    network_mode: host
     environment:
       - CORE_CONF_fs_defaultFS=hdfs://100.72.241.126:9000
       - HDFS_CONF_dfs_replication=1
       - HDFS_CONF_dfs_permissions_enabled=false
+      - HDFS_CONF_dfs_datanode_hostname=${TAILSCALE_IP}
       - HDFS_CONF_dfs_datanode_address=${TAILSCALE_IP}:9866
       - HDFS_CONF_dfs_datanode_http_address=${TAILSCALE_IP}:9864
       - HDFS_CONF_dfs_datanode_ipc_address=${TAILSCALE_IP}:9867
@@ -21,14 +19,13 @@ services:
     image: apache/spark:3.5.3-python3
     container_name: spark-worker
     restart: always
-    ports:
-      - "7078:7078"
-      - "8081:8081"
+    network_mode: host
     environment:
+      - SPARK_LOCAL_IP=${TAILSCALE_IP}
       - SPARK_PUBLIC_DNS=${TAILSCALE_IP}
       - SPARK_WORKER_CORES=2
       - SPARK_WORKER_MEMORY=2g
-    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host 0.0.0.0 --port 7078 --webui-port 8081 spark://100.72.241.126:7077
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host ${TAILSCALE_IP} --port 7078 --webui-port 8081 spark://100.72.241.126:7077
 
 volumes:
   hadoop_worker_data:
