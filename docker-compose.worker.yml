@@ -9,7 +9,7 @@ services:
       - "9867:9867"
     environment:
       - CORE_CONF_fs_defaultFS=hdfs://100.72.241.126:9000
-      - HDFS_CONF_dfs_replication=4
+      - HDFS_CONF_dfs_replication=1
       - HDFS_CONF_dfs_permissions_enabled=false
       - HDFS_CONF_dfs_datanode_address=${TAILSCALE_IP}:9866
       - HDFS_CONF_dfs_datanode_http_address=${TAILSCALE_IP}:9864
