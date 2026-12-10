@@ -1,9 +1,13 @@
 import os
+import sys
 from datetime import datetime
 import psycopg2
 from dotenv import load_dotenv
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from storage.cluster_health import check_cluster_nodes, check_spark_workers
 
 load_dotenv()
 
@@ -37,6 +41,9 @@ def parse_release_date(date_str):
 
 
 def run_spark_etl():
+    check_cluster_nodes("Spark")
+    check_spark_workers(MASTER_IP)
+
     spark = (
         SparkSession.builder.appName("GameStorefrontDistributedETL")
         .master(SPARK_MASTER)

@@ -20,8 +20,8 @@ HEADERS = {
 }
 
 
-def download_image(url: str, dest_path: str, timeout: int = 30, retries: int = 2):
-    """Download cover image with a 30s timeout and retry logic for large assets."""
+def download_image(url: str, dest_path: str, timeout: int = 20, retries: int = 2):
+    """Download cover image quietly, skipping permanent 404 assets without retry spam."""
     if not url:
         return None
     if url.startswith("//"):
@@ -30,23 +30,29 @@ def download_image(url: str, dest_path: str, timeout: int = 30, retries: int = 2
     for attempt in range(retries + 1):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=timeout, stream=True)
+            if resp.status_code == 404:
+                return None
             resp.raise_for_status()
             with open(dest_path, "wb") as f:
                 for chunk in resp.iter_content(chunk_size=8192):
                     if chunk:
                         f.write(chunk)
             return dest_path
-        except requests.RequestException as exc:
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                return None
             if attempt < retries:
-                time.sleep(1.5)
-            else:
-                print(f"  [!] Image failed after {retries + 1} attempts ({url}): {exc}")
+                time.sleep(1.0)
+        except requests.RequestException:
+            if attempt < retries:
+                time.sleep(1.0)
     return None
 
 
 def scrape_steam(limit: int = 350):
     print(f"[Steam] Scraping up to {limit} games...")
     records = []
+    skipped_imgs = 0
     start = 0
     page_size = 50
     scraped_at = datetime.now(timezone.utc).isoformat()
@@ -110,6 +116,17 @@ def scrape_steam(limit: int = 350):
             img_path = os.path.join(MEDIA_DIR, f"steam_{app_id}.jpg")
             saved_img = download_image(img_url, img_path)
 
+            if not saved_img:
+                capsule_el = row.select_one("div.search_capsule img")
+                fallback_url = capsule_el.get("src") if capsule_el else None
+                if fallback_url:
+                    saved_img = download_image(fallback_url, img_path)
+                    if saved_img:
+                        img_url = fallback_url
+
+            if not saved_img:
+                skipped_imgs += 1
+
             game_url = row.get("href", f"https://store.steampowered.com/app/{app_id}/").split("?")[0]
 
             records.append(
@@ -133,13 +150,14 @@ def scrape_steam(limit: int = 350):
         start += page_size
         time.sleep(0.8)
 
-    print(f"[Steam] Collected {len(records)} records.")
+    print(f"[Steam] Collected {len(records)} records ({len(records) - skipped_imgs} images saved, {skipped_imgs} unavailable skipped).")
     return records
 
 
 def scrape_gog(limit: int = 350):
     print(f"[GOG] Scraping up to {limit} games...")
     records = []
+    skipped_imgs = 0
     page = 1
     scraped_at = datetime.now(timezone.utc).isoformat()
 
@@ -184,6 +202,8 @@ def scrape_gog(limit: int = 350):
                 img_url = "https:" + img_url
             img_path = os.path.join(MEDIA_DIR, f"gog_{gog_id}.jpg")
             saved_img = download_image(img_url, img_path)
+            if not saved_img:
+                skipped_imgs += 1
 
             store_link = prod.get("storeLink", "")
             game_url = f"https://www.gog.com{store_link}" if store_link.startswith("/") else store_link
@@ -209,13 +229,14 @@ def scrape_gog(limit: int = 350):
         page += 1
         time.sleep(0.8)
 
-    print(f"[GOG] Collected {len(records)} records.")
+    print(f"[GOG] Collected {len(records)} records ({len(records) - skipped_imgs} images saved, {skipped_imgs} unavailable skipped).")
     return records
 
 
 def scrape_itchio(limit: int = 350):
     print(f"[itch.io] Scraping up to {limit} games...")
     records = []
+    skipped_imgs = 0
     page = 1
     scraped_at = datetime.now(timezone.utc).isoformat()
 
@@ -278,6 +299,8 @@ def scrape_itchio(limit: int = 350):
 
             img_path = os.path.join(MEDIA_DIR, f"itchio_{game_id}.jpg")
             saved_img = download_image(img_url, img_path)
+            if not saved_img:
+                skipped_imgs += 1
 
             records.append(
                 {
@@ -300,7 +323,7 @@ def scrape_itchio(limit: int = 350):
         page += 1
         time.sleep(0.8)
 
-    print(f"[itch.io] Collected {len(records)} records.")
+    print(f"[itch.io] Collected {len(records)} records ({len(records) - skipped_imgs} images saved, {skipped_imgs} unavailable skipped).")
     return records
 
 

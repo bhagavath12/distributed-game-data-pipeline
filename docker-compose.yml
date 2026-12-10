@@ -9,10 +9,15 @@ services:
     environment:
       - CLUSTER_NAME=de-cluster
       - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
-      - HDFS_CONF_dfs_replication=4
+      - HDFS_CONF_dfs_replication=3
+      - HDFS_CONF_dfs_namenode_replication_min=1
       - HDFS_CONF_dfs_permissions_enabled=false
       - HDFS_CONF_dfs_namenode_datanode_registration_ip___hostname___check=false
       - HDFS_CONF_dfs_client_use_datanode_hostname=true
+      - HDFS_CONF_dfs_heartbeat_interval=3
+      - HDFS_CONF_dfs_namenode_heartbeat_recheck___interval=10000
+      - HDFS_CONF_dfs_client_block_write_replace___datanode___on___failure_enable=true
+      - HDFS_CONF_dfs_client_block_write_replace___datanode___on___failure_policy=ALWAYS
     volumes:
       - hadoop_namenode:/hadoop/dfs/name
 
@@ -29,7 +34,7 @@ services:
     environment:
       - SERVICE_PRECONDITION=namenode:9870
       - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
-      - HDFS_CONF_dfs_replication=4
+      - HDFS_CONF_dfs_replication=3
       - HDFS_CONF_dfs_permissions_enabled=false
       - HDFS_CONF_dfs_datanode_address=0.0.0.0:9866
       - HDFS_CONF_dfs_datanode_http_address=0.0.0.0:9864
