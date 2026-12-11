@@ -15,19 +15,7 @@ DB_CONFIG = {
 
 PRESET_QUERIES = {
     "1": (
-        "Table Row Counts",
-        """
-        SELECT 'games' AS table_name, COUNT(*) AS rows FROM games
-        UNION ALL SELECT 'game_listings', COUNT(*) FROM game_listings
-        UNION ALL SELECT 'genres', COUNT(*) FROM genres
-        UNION ALL SELECT 'game_genres', COUNT(*) FROM game_genres
-        UNION ALL SELECT 'media_assets', COUNT(*) FROM media_assets
-        UNION ALL SELECT 'sources', COUNT(*) FROM sources
-        ORDER BY rows DESC;
-        """,
-    ),
-    "2": (
-        "Storefront Pricing & Discount Summary",
+        "Relational Query 1: Storefront Pricing & Discount Summary (2-Table JOIN)",
         """
         SELECT s.name AS storefront,
                COUNT(*) AS listings,
@@ -41,23 +29,24 @@ PRESET_QUERIES = {
         ORDER BY listings DESC;
         """,
     ),
-    "3": (
-        "Cross-Store Games (Listed on 2+ Storefronts)",
+    "2": (
+        "Relational Query 2: Cross-Store Games & Price Comparison (3-Table JOIN)",
         """
         SELECT g.display_title AS game,
                COUNT(DISTINCT s.name) AS store_count,
+               ROUND((MAX(gl.price_usd) - MIN(gl.price_usd))::numeric, 2) AS price_diff_usd,
                STRING_AGG(s.name || ' ($' || gl.price_usd || ')', ' | ' ORDER BY gl.price_usd) AS prices
         FROM games g
         JOIN game_listings gl ON g.game_id = gl.game_id
         JOIN sources s ON gl.source_id = s.source_id
         GROUP BY g.game_id, g.display_title
         HAVING COUNT(DISTINCT s.name) > 1
-        ORDER BY store_count DESC, g.display_title
+        ORDER BY store_count DESC, price_diff_usd DESC, g.display_title
         LIMIT 15;
         """,
     ),
-    "4": (
-        "Top 15 Biggest Discounts Across Stores",
+    "3": (
+        "Relational Query 3: Top 15 Biggest Discounts Across Stores (3-Table JOIN)",
         """
         SELECT g.display_title AS game,
                s.name AS store,
@@ -72,25 +61,81 @@ PRESET_QUERIES = {
         LIMIT 15;
         """,
     ),
-    "5": (
-        "Top 15 Genres by Game Count",
+    "4": (
+        "Relational Query 4: Genre Pricing & Discount Analytics (4-Table JOIN)",
         """
-        SELECT gr.name AS genre, COUNT(*) AS game_count
-        FROM game_genres gg
-        JOIN genres gr ON gg.genre_id = gr.genre_id
+        SELECT gr.name AS genre,
+               COUNT(DISTINCT g.game_id) AS games_count,
+               ROUND(AVG(gl.price_usd)::numeric, 2) AS avg_price_usd,
+               ROUND(AVG(gl.discount_percent)::numeric, 1) AS avg_discount_pct
+        FROM genres gr
+        JOIN game_genres gg ON gr.genre_id = gg.genre_id
+        JOIN games g ON gg.game_id = g.game_id
+        JOIN game_listings gl ON g.game_id = gl.game_id
         GROUP BY gr.name
-        ORDER BY game_count DESC
+        HAVING COUNT(DISTINCT g.game_id) >= 3
+        ORDER BY games_count DESC, avg_price_usd DESC
+        LIMIT 15;
+        """,
+    ),
+    "5": (
+        "Relational Query 5: Release Year Catalog Breakdown by Store (3-Table JOIN)",
+        """
+        SELECT EXTRACT(YEAR FROM g.release_date)::int AS release_year,
+               s.name AS storefront,
+               COUNT(*) AS titles,
+               ROUND(AVG(gl.price_usd)::numeric, 2) AS avg_price_usd
+        FROM games g
+        JOIN game_listings gl ON g.game_id = gl.game_id
+        JOIN sources s ON gl.source_id = s.source_id
+        WHERE g.release_date IS NOT NULL
+        GROUP BY release_year, s.name
+        ORDER BY release_year DESC, titles DESC
         LIMIT 15;
         """,
     ),
     "6": (
-        "Sample HDFS Media Asset Pointers",
+        "Relational Query 6: Top Genres per Storefront (5-Table JOIN)",
         """
-        SELECT g.display_title AS game, s.name AS store, ma.hdfs_path
+        SELECT s.name AS storefront,
+               gr.name AS genre,
+               COUNT(DISTINCT g.game_id) AS game_count,
+               ROUND(AVG(gl.price_usd)::numeric, 2) AS avg_price_usd
+        FROM sources s
+        JOIN game_listings gl ON s.source_id = gl.source_id
+        JOIN games g ON gl.game_id = g.game_id
+        JOIN game_genres gg ON g.game_id = gg.game_id
+        JOIN genres gr ON gg.genre_id = gr.genre_id
+        GROUP BY s.name, gr.name
+        ORDER BY s.name, game_count DESC
+        LIMIT 15;
+        """,
+    ),
+    "7": (
+        "Relational Query 7: Games with Verified HDFS Media Pointers (4-Table JOIN)",
+        """
+        SELECT g.display_title AS game,
+               s.name AS store,
+               gl.price_usd,
+               ma.hdfs_path
         FROM media_assets ma
         JOIN games g ON ma.game_id = g.game_id
         JOIN sources s ON ma.source_id = s.source_id
-        LIMIT 10;
+        JOIN game_listings gl ON g.game_id = gl.game_id AND s.source_id = gl.source_id
+        ORDER BY g.display_title
+        LIMIT 12;
+        """,
+    ),
+    "8": (
+        "Audit: Warehouse Table Row Counts",
+        """
+        SELECT 'games' AS table_name, COUNT(*) AS rows FROM games
+        UNION ALL SELECT 'game_listings', COUNT(*) FROM game_listings
+        UNION ALL SELECT 'genres', COUNT(*) FROM genres
+        UNION ALL SELECT 'game_genres', COUNT(*) FROM game_genres
+        UNION ALL SELECT 'media_assets', COUNT(*) FROM media_assets
+        UNION ALL SELECT 'sources', COUNT(*) FROM sources
+        ORDER BY rows DESC;
         """,
     ),
 }
@@ -129,7 +174,7 @@ def run_sql(cur, sql: str, title: str = None):
 def run_summary():
     conn = psycopg2.connect(**DB_CONFIG)
     cur = conn.cursor()
-    for key in ("1", "2", "3", "4"):
+    for key in ("1", "2", "3", "4", "5", "6", "7"):
         title, sql = PRESET_QUERIES[key]
         run_sql(cur, sql, title)
     cur.close()
@@ -141,11 +186,12 @@ def interactive_loop():
     conn.autocommit = True
     cur = conn.cursor()
 
-    print("\n" + "=" * 60)
+    print("\n" + "=" * 68)
     print("PostgreSQL Warehouse Explorer (project_db)")
-    print("=" * 60)
+    print("=" * 68)
     for k, (title, _) in PRESET_QUERIES.items():
         print(f"  [{k}] {title}")
+    print("  [all] Run all 7 relational queries")
     print("  [search <title>] Search games by title (e.g. search witcher)")
     print("  [SQL] Type any SELECT query directly (e.g. SELECT * FROM games LIMIT 5;)")
     print("  [q] Quit")
@@ -160,6 +206,11 @@ def interactive_loop():
             continue
         if cmd.lower() in ("q", "quit", "exit"):
             break
+        if cmd.lower() == "all":
+            for key in ("1", "2", "3", "4", "5", "6", "7"):
+                title, sql = PRESET_QUERIES[key]
+                run_sql(cur, sql, title)
+            continue
         if cmd in PRESET_QUERIES:
             title, sql = PRESET_QUERIES[cmd]
             try:
@@ -199,7 +250,7 @@ def interactive_loop():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Query PostgreSQL Game Warehouse Tables")
-    parser.add_argument("--summary", action="store_true", help="Print preset summary tables and exit")
+    parser.add_argument("--summary", action="store_true", help="Print all 7 relational queries and exit")
     args = parser.parse_args()
 
     if args.summary:
