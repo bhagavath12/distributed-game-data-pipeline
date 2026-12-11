@@ -42,7 +42,14 @@ def check_spark_workers(master_ip: str = "100.72.241.126"):
         resp = requests.get(f"http://{master_ip}:8080/json/", timeout=2)
         data = resp.json()
         alive_workers = [w for w in data.get("workers", []) if w.get("state") == "ALIVE"]
-        alive_ips = {w.get("host") for w in alive_workers}
+        alive_ips = set()
+        for w in alive_workers:
+            host = str(w.get("host", ""))
+            if host in CLUSTER_NODES:
+                alive_ips.add(host)
+            elif host.startswith(("172.", "127.", "10.", "spark-worker")):
+                alive_ips.add(master_ip)
+
         missing = [f"{name} [{ip}]" for ip, name in CLUSTER_NODES.items() if ip not in alive_ips]
         if missing:
             print(f"[WARNING] Spark Master sees {len(alive_workers)}/{len(CLUSTER_NODES)} ALIVE workers. Missing: {', '.join(missing)}")
