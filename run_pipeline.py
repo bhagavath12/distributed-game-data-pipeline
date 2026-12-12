@@ -20,7 +20,7 @@ def run_step(label: str, cmd: list[str]):
 
 def main():
     parser = argparse.ArgumentParser(description="Run Game Data Engineering Pipeline")
-    parser.add_argument("--limit", type=int, default=350, help="Games per store (default: 350)")
+    parser.add_argument("--limit", type=int, default=500, help="Games per store (default: 500)")
     parser.add_argument("--skip-scrape", action="store_true", help="Skip Step 1 and reuse local raw files")
     parser.add_argument("--interactive", action="store_true", help="Launch interactive SQL explorer after pipeline finishes")
     args = parser.parse_args()

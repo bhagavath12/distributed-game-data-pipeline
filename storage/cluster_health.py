@@ -1,6 +1,8 @@
 import socket
 import requests
 
+MASTER_IP = "100.72.241.126"
+
 CLUSTER_NODES = {
     "100.72.241.126": "Pranadir (Master)",
     "100.66.3.79": "Saif (Worker 2)",
@@ -9,20 +11,41 @@ CLUSTER_NODES = {
 }
 
 
+def _port_open(ip: str, port: int, timeout: float = 1.5) -> bool:
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def check_cluster_nodes(context: str = "Cluster"):
-    """Probe all 4 cluster nodes and print clear [WARNING] banners if any node is down."""
+    """Probe all 4 nodes across Tailscale using role-appropriate ports."""
     online = []
     offline = []
 
     print(f"\n[{context}] Checking node availability across Tailscale...")
     for ip, name in CLUSTER_NODES.items():
-        try:
-            with socket.create_connection((ip, 9864), timeout=1.5):
+        if ip == MASTER_IP:
+            checks = {
+                "NameNode (9870)": _port_open(ip, 9870),
+                "Spark Master (7077)": _port_open(ip, 7077),
+                "DataNode (9864)": _port_open(ip, 9864),
+            }
+            if all(checks.values()):
                 online.append((ip, name))
-                print(f"  [ONLINE]  {name} ({ip})")
-        except OSError:
-            offline.append((ip, name))
-            print(f"  [OFFLINE] {name} ({ip})")
+                print(f"  [ONLINE]  {name} ({ip}) - NameNode, Spark Master & DataNode active")
+            else:
+                offline.append((ip, name))
+                down = [label for label, ok in checks.items() if not ok]
+                print(f"  [OFFLINE] {name} ({ip}) - unreachable: {', '.join(down)}")
+        else:
+            if _port_open(ip, 9864):
+                online.append((ip, name))
+                print(f"  [ONLINE]  {name} ({ip}) - DataNode (9864) active")
+            else:
+                offline.append((ip, name))
+                print(f"  [OFFLINE] {name} ({ip}) - DataNode (9864) unreachable")
 
     if offline:
         down_list = ", ".join(f"{name} [{ip}]" for ip, name in offline)
@@ -36,7 +59,7 @@ def check_cluster_nodes(context: str = "Cluster"):
     return online, offline
 
 
-def check_spark_workers(master_ip: str = "100.72.241.126"):
+def check_spark_workers(master_ip: str = MASTER_IP):
     """Verify active Spark workers registered on Spark Master."""
     try:
         resp = requests.get(f"http://{master_ip}:8080/json/", timeout=2)

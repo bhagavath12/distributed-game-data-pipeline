@@ -97,18 +97,26 @@ PRESET_QUERIES = {
     "6": (
         "Relational Query 6: Top Genres per Storefront (5-Table JOIN)",
         """
-        SELECT s.name AS storefront,
-               gr.name AS genre,
-               COUNT(DISTINCT g.game_id) AS game_count,
-               ROUND(AVG(gl.price_usd)::numeric, 2) AS avg_price_usd
-        FROM sources s
-        JOIN game_listings gl ON s.source_id = gl.source_id
-        JOIN games g ON gl.game_id = g.game_id
-        JOIN game_genres gg ON g.game_id = gg.game_id
-        JOIN genres gr ON gg.genre_id = gr.genre_id
-        GROUP BY s.name, gr.name
-        ORDER BY s.name, game_count DESC
-        LIMIT 15;
+        WITH ranked_genres AS (
+            SELECT s.name AS storefront,
+                   gr.name AS genre,
+                   COUNT(DISTINCT g.game_id) AS game_count,
+                   ROUND(AVG(gl.price_usd)::numeric, 2) AS avg_price_usd,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY s.name
+                       ORDER BY COUNT(DISTINCT g.game_id) DESC, gr.name ASC
+                   ) AS rn
+            FROM sources s
+            JOIN game_listings gl ON s.source_id = gl.source_id
+            JOIN games g ON gl.game_id = g.game_id
+            JOIN game_genres gg ON g.game_id = gg.game_id
+            JOIN genres gr ON gg.genre_id = gr.genre_id
+            GROUP BY s.name, gr.name
+        )
+        SELECT storefront, genre, game_count, avg_price_usd
+        FROM ranked_genres
+        WHERE rn <= 5
+        ORDER BY storefront, game_count DESC;
         """,
     ),
     "7": (

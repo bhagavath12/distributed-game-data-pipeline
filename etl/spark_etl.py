@@ -49,6 +49,7 @@ def run_spark_etl():
         .master(SPARK_MASTER)
         .config("spark.driver.bindAddress", "0.0.0.0")
         .config("spark.driver.host", DRIVER_HOST)
+        .config("spark.locality.wait", "0s")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("WARN")
