@@ -32,8 +32,9 @@ def main():
         run_step("1. Scrape Storefronts", [py, "scraper.py", "--limit", str(args.limit)])
     run_step("2. Upload Raw Data & Media to HDFS", [py, "storage/hdfs_client.py"])
     run_step("3. Distributed Spark ETL -> PostgreSQL", [py, "etl/spark_etl.py"])
-    run_step("4. Generate Analytics Charts", [py, "analytics/visualize.py"])
-    run_step("5. Query Warehouse Summary Tables", [py, "analytics/query_tables.py", "--summary"])
+    run_step("4. Replicate Cleaned Warehouse to All Laptops", [py, "storage/pg_sync.py"])
+    run_step("5. Generate Analytics Charts", [py, "analytics/visualize.py"])
+    run_step("6. Query Warehouse Summary Tables", [py, "analytics/query_tables.py", "--summary"])
 
     print("\n[SUCCESS] End-to-end pipeline finished.")
     if args.interactive:

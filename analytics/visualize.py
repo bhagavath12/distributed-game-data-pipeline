@@ -15,14 +15,12 @@ STORE_COLORS = {
 }
 
 
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from storage.pg_sync import get_preferred_db_config
+
 def get_connection():
-    return psycopg2.connect(
-        host=os.getenv("DB_HOST", "100.72.241.126"),
-        port=int(os.getenv("DB_PORT", "5432")),
-        dbname=os.getenv("DB_NAME", "project_db"),
-        user=os.getenv("DB_USER", "admin"),
-        password=os.getenv("DB_PASSWORD", "adminpassword"),
-    )
+    return psycopg2.connect(**get_preferred_db_config())
 
 
 def plot_storefront_comparison(cur):
