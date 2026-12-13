@@ -11,6 +11,10 @@ services:
       - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
       - HDFS_CONF_dfs_replication=4
       - HDFS_CONF_dfs_namenode_replication_min=1
+      - HDFS_CONF_dfs_namenode_replication_work_multiplier_per_iteration=20
+      - HDFS_CONF_dfs_namenode_replication_max___streams=20
+      - HDFS_CONF_dfs_namenode_replication_max___streams___hard___limit=40
+      - HDFS_CONF_dfs_datanode_balance_bandwidthPerSec=104857600
       - HDFS_CONF_dfs_permissions_enabled=false
       - HDFS_CONF_dfs_namenode_datanode_registration_ip___hostname___check=false
       - HDFS_CONF_dfs_client_use_datanode_hostname=true
