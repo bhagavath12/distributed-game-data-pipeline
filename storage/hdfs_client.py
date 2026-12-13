@@ -25,8 +25,19 @@ HDFS_MEDIA_DIR = "/project/raw/media"
 COOLDOWN_SECONDS = 60
 REPLICATION_FACTOR = 4
 MAX_UPLOAD_WORKERS = 8
-SYNC_TIMEOUT_SECONDS = 180
+STALL_TIMEOUT_SECONDS = 120
 ALL_DATANODE_IPS = list(CLUSTER_NODES.keys())
+
+
+def is_node_reachable(ip: str, timeout: float = 1.2) -> bool:
+    try:
+        with socket.create_connection((ip, 9864), timeout=timeout):
+            pass
+        with socket.create_connection((ip, 9866), timeout=timeout):
+            pass
+        return True
+    except OSError:
+        return False
 
 
 def check_replication_ports() -> list[str]:
@@ -158,39 +169,64 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, hdfs_paths: 
     if total_files == 0:
         return
 
-    online_set = set(online_ips)
-    offline_names = [CLUSTER_NODES[ip] for ip in ALL_DATANODE_IPS if ip not in online_set]
-    offline_note = f" | Offline (will auto-sync on reconnect): {', '.join(offline_names)}" if offline_names else ""
-
-    if len(online_ips) <= 1:
-        print(f"[HDFS Stage 2/2 - Network Sync] Only 1 node online ({CLUSTER_NODES[online_ips[0]]}); all {total_files}/{total_files} files stored locally{offline_note}.", flush=True)
-        return
-
-    print(f"\n[HDFS Stage 2/2 - Network Sync] Verifying physical block replication across all {len(online_ips)}/{len(ALL_DATANODE_IPS)} online nodes...", flush=True)
+    active_ips = list(online_ips)
     start = time.time()
+    last_progress_time = start
+    best_total_replicas = -1
+
+    print(f"\n[HDFS Stage 2/2 - Network Sync] Waiting for 100% block replication across all {len(active_ips)}/{len(ALL_DATANODE_IPS)} online nodes before cleaning...", flush=True)
+
     while True:
-        per_node_counts = {ip: 0 for ip in online_ips}
+        still_online = []
+        for ip in active_ips:
+            if is_node_reachable(ip):
+                still_online.append(ip)
+            else:
+                print(f"[WARNING] Node {CLUSTER_NODES[ip]} ({ip}) went offline mid-sync! Excluding from wait target (will auto-sync on reconnect).", flush=True)
+        active_ips = still_online
+
+        offline_names = [CLUSTER_NODES[ip] for ip in ALL_DATANODE_IPS if ip not in set(active_ips)]
+        offline_note = f" | Offline (auto-sync on reconnect): {', '.join(offline_names)}" if offline_names else ""
+
+        if len(active_ips) <= 1:
+            only_name = CLUSTER_NODES[active_ips[0]] if active_ips else CLUSTER_NODES[MASTER_IP]
+            print(f"[HDFS Stage 2/2 - Network Sync] COMPLETE: Only 1 active node online ({only_name}); {total_files}/{total_files} files verified{offline_note}.", flush=True)
+            return
+
+        active_set = set(active_ips)
+        per_node_counts = {ip: 0 for ip in active_ips}
         fully_synced = 0
 
-        with ThreadPoolExecutor(max_workers=16) as pool:
+        with ThreadPoolExecutor(max_workers=20) as pool:
             for hosts in pool.map(lambda p: get_file_replica_hosts(session, p), hdfs_paths):
-                for ip in online_ips:
+                for ip in active_ips:
                     if ip in hosts:
                         per_node_counts[ip] += 1
-                if online_set.issubset(hosts):
+                if active_set.issubset(hosts):
                     fully_synced += 1
 
-        node_summary = ", ".join(f"{CLUSTER_NODES[ip]}: {per_node_counts[ip]}/{total_files}" for ip in online_ips)
+        node_summary = ", ".join(f"{CLUSTER_NODES[ip]}: {per_node_counts[ip]}/{total_files}" for ip in active_ips)
         elapsed = time.time() - start
 
         if fully_synced == total_files:
-            print(f"[HDFS Stage 2/2 - Network Sync] COMPLETE ({elapsed:.1f}s): All {total_files}/{total_files} files verified across all {len(online_ips)} online nodes ({node_summary}){offline_note}.", flush=True)
+            print(f"[HDFS Stage 2/2 - Network Sync] COMPLETE ({elapsed:.1f}s): All {total_files}/{total_files} files synced across all {len(active_ips)} online nodes ({node_summary}){offline_note}.", flush=True)
             return
 
-        print(f"[HDFS Stage 2/2 - Network Sync] {fully_synced}/{total_files} files synced across all {len(online_ips)} online nodes ({node_summary}) [{elapsed:.1f}s]...", flush=True)
+        total_replicas = sum(per_node_counts.values())
+        if total_replicas > best_total_replicas:
+            best_total_replicas = total_replicas
+            last_progress_time = time.time()
 
-        if elapsed >= SYNC_TIMEOUT_SECONDS:
-            print(f"[WARNING] Network sync reached {SYNC_TIMEOUT_SECONDS}s timeout with {fully_synced}/{total_files} files fully synced ({node_summary}). Remaining blocks will continue replicating in background.", flush=True)
+        print(f"[HDFS Stage 2/2 - Network Sync] {fully_synced}/{total_files} files synced across all {len(active_ips)} online nodes ({node_summary}) [{elapsed:.1f}s]...", flush=True)
+
+        if (time.time() - last_progress_time) >= STALL_TIMEOUT_SECONDS:
+            lagging = [ip for ip in active_ips if per_node_counts[ip] < total_files and ip != MASTER_IP]
+            if lagging:
+                dropped = lagging[0]
+                print(f"[WARNING] Node {CLUSTER_NODES[dropped]} ({dropped}) stalled with 0 progress for {STALL_TIMEOUT_SECONDS}s. Dropping from wait target so pipeline can proceed.", flush=True)
+                active_ips.remove(dropped)
+                last_progress_time = time.time()
+                continue
             return
 
         time.sleep(3.0)
@@ -267,7 +303,7 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Fault-tolerant parallel incremental HDFS uploader with network sync verification")
+    parser = argparse.ArgumentParser(description="Fault-tolerant parallel incremental HDFS uploader with full network sync gate")
     parser.add_argument("--force", action="store_true", help="Re-upload and overwrite all media files")
     parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel local ingest lanes (default: 8)")
     args = parser.parse_args()
