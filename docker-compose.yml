@@ -47,26 +47,29 @@ services:
     image: apache/spark:3.5.3-python3
     container_name: spark-master
     restart: always
-    ports:
-      - "7077:7077"
-      - "8080:8080"
+    network_mode: host
+    extra_hosts:
+      - "namenode:100.72.241.126"
     environment:
+      - SPARK_LOCAL_IP=100.72.241.126
       - SPARK_PUBLIC_DNS=100.72.241.126
-    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host 0.0.0.0 --port 7077 --webui-port 8080
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host 100.72.241.126 --port 7077 --webui-port 8080
 
   spark-worker:
     image: apache/spark:3.5.3-python3
     container_name: spark-worker1
     restart: always
+    network_mode: host
     depends_on:
       - spark-master
-    ports:
-      - "8081:8081"
+    extra_hosts:
+      - "namenode:100.72.241.126"
     environment:
+      - SPARK_LOCAL_IP=100.72.241.126
       - SPARK_PUBLIC_DNS=100.72.241.126
       - SPARK_WORKER_CORES=2
       - SPARK_WORKER_MEMORY=2g
-    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host 0.0.0.0 --webui-port 8081 spark://100.72.241.126:7077
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --host 100.72.241.126 --port 7078 --webui-port 8081 spark://100.72.241.126:7077
 
   postgres:
     image: postgres:15
