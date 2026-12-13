@@ -1,7 +1,6 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
-import re
 import socket
 import sys
 import threading
@@ -25,7 +24,7 @@ LOCAL_MEDIA_DIR = "data/media"
 HDFS_MEDIA_DIR = "/project/raw/media"
 COOLDOWN_SECONDS = 60
 REPLICATION_FACTOR = 4
-MAX_UPLOAD_WORKERS = 15
+MAX_UPLOAD_WORKERS = 4
 ALL_DATANODE_IPS = list(CLUSTER_NODES.keys())
 
 
@@ -91,7 +90,7 @@ class FaultTolerantHDFSSession(requests.Session):
         return self.datanode_ips[0]
 
     def send(self, request, **kwargs):
-        kwargs.setdefault("timeout", (3, 60))
+        kwargs.setdefault("timeout", (5, 120))
         p = urlparse(request.url)
         if p.port == 9864:
             target_host = p.hostname
@@ -112,12 +111,9 @@ def upload_file_resilient(client: InsecureClient, session: FaultTolerantHDFSSess
         try:
             client.upload(hdfs_path, local_path, overwrite=True, replication=REPLICATION_FACTOR)
             return
-        except (HdfsError, requests.RequestException, OSError) as exc:
-            err_msg = str(exc)
-            for ip in re.findall(r"100\.\d+\.\d+\.\d+", err_msg):
-                session.mark_host_bad(ip, "block transfer failure on port 9866")
+        except (HdfsError, requests.RequestException, OSError):
             if attempt < retries - 1:
-                time.sleep(1.5)
+                time.sleep(1.5 * (attempt + 1))
             else:
                 raise
 
@@ -201,6 +197,6 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Fault-tolerant parallel incremental HDFS uploader")
     parser.add_argument("--force", action="store_true", help="Re-upload and overwrite all media files")
-    parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel upload lanes (default: 15)")
+    parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel upload lanes (default: 4)")
     args = parser.parse_args()
     upload_to_hdfs(force=args.force, workers=args.workers)
