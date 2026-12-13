@@ -24,12 +24,12 @@ LOCAL_MEDIA_DIR = "data/media"
 HDFS_MEDIA_DIR = "/project/raw/media"
 COOLDOWN_SECONDS = 60
 REPLICATION_FACTOR = 4
-MAX_UPLOAD_WORKERS = 4
+MAX_UPLOAD_WORKERS = 8
 ALL_DATANODE_IPS = list(CLUSTER_NODES.keys())
 
 
 def check_replication_ports():
-    print("\n[HDFS] Checking WebHDFS (9864) & Replication Transfer (9866) ports on all 4 DataNodes:")
+    print("\n[HDFS] Checking WebHDFS (9864) & Replication Transfer (9866) ports on all 4 DataNodes:", flush=True)
     for ip in ALL_DATANODE_IPS:
         name = CLUSTER_NODES[ip]
         p9864 = False
@@ -46,12 +46,12 @@ def check_replication_ports():
             pass
 
         if p9864 and p9866:
-            print(f"  [ONLINE]   {name} ({ip}) - ports 9864 & 9866 open")
+            print(f"  [ONLINE]   {name} ({ip}) - ports 9864 & 9866 open", flush=True)
         elif p9864 and not p9866:
-            print(f"  [WARNING]  {name} ({ip}) - port 9864 open, but 9866 BLOCKED (run: sudo ufw allow in on tailscale0)")
+            print(f"  [WARNING]  {name} ({ip}) - port 9864 open, but 9866 BLOCKED (run: sudo ufw allow in on tailscale0)", flush=True)
         else:
-            print(f"  [OFFLINE]  {name} ({ip}) - unreachable, will bypass on error")
-    print()
+            print(f"  [OFFLINE]  {name} ({ip}) - unreachable, will bypass on error", flush=True)
+    print(flush=True)
 
 
 class FaultTolerantHDFSSession(requests.Session):
@@ -72,7 +72,7 @@ class FaultTolerantHDFSSession(requests.Session):
             self.bad_hosts[host] = now
         if not already_alerted:
             node_name = CLUSTER_NODES.get(host, host)
-            print(f"\n[WARNING] Node {node_name} ({host}) hit a {reason}! Rerouting to surviving nodes...\n")
+            print(f"\n[WARNING] Node {node_name} ({host}) hit a {reason}! Rerouting to surviving nodes...\n", flush=True)
 
     def is_host_in_cooldown(self, host: str) -> bool:
         with self._lock:
@@ -90,7 +90,7 @@ class FaultTolerantHDFSSession(requests.Session):
         return self.datanode_ips[0]
 
     def send(self, request, **kwargs):
-        kwargs.setdefault("timeout", (5, 120))
+        kwargs.setdefault("timeout", (5, 60))
         p = urlparse(request.url)
         if p.port == 9864:
             target_host = p.hostname
@@ -106,14 +106,15 @@ class FaultTolerantHDFSSession(requests.Session):
         return super().send(request, **kwargs)
 
 
-def upload_file_resilient(client: InsecureClient, session: FaultTolerantHDFSSession, hdfs_path: str, local_path: str, retries: int = 5):
+def upload_file_resilient(client: InsecureClient, hdfs_path: str, local_path: str, retries: int = 5):
     for attempt in range(retries):
         try:
-            client.upload(hdfs_path, local_path, overwrite=True, replication=REPLICATION_FACTOR)
+            client.upload(hdfs_path, local_path, overwrite=True, replication=1)
+            client.set_replication(hdfs_path, REPLICATION_FACTOR)
             return
         except (HdfsError, requests.RequestException, OSError):
             if attempt < retries - 1:
-                time.sleep(1.5 * (attempt + 1))
+                time.sleep(1.0 * (attempt + 1))
             else:
                 raise
 
@@ -144,8 +145,8 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
     client = InsecureClient(HDFS_URL, user="root", session=session)
 
     if os.path.exists(LOCAL_JSON):
-        upload_file_resilient(client, session, "/project/raw/metadata/games_raw.json", LOCAL_JSON)
-        print(f"[HDFS] Uploaded games_raw.json (replication={REPLICATION_FACTOR} across all 4 laptops)")
+        upload_file_resilient(client, "/project/raw/metadata/games_raw.json", LOCAL_JSON)
+        print(f"[HDFS] Uploaded games_raw.json (replication={REPLICATION_FACTOR} across all 4 laptops)", flush=True)
 
     if os.path.isdir(LOCAL_MEDIA_DIR):
         all_files = sorted(
@@ -171,32 +172,32 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
                 to_upload.append((fn, local_path))
 
         if to_upgrade_rep:
-            print(f"[HDFS] Upgrading {len(to_upgrade_rep)} existing media files to replication={REPLICATION_FACTOR}...")
+            print(f"[HDFS] Setting replication={REPLICATION_FACTOR} on {len(to_upgrade_rep)} existing media files...", flush=True)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 list(pool.map(lambda p: client.set_replication(p, REPLICATION_FACTOR), to_upgrade_rep))
 
         total = len(to_upload)
-        print(f"[HDFS] Media sync: {skipped} already in HDFS (skipped), {total} missing/new to upload (lanes={workers}, replication={REPLICATION_FACTOR}).")
+        print(f"[HDFS] Media sync: {skipped} already in HDFS (skipped), {total} missing/new to upload (lanes={workers}, replication={REPLICATION_FACTOR}).", flush=True)
 
         if total > 0:
             start = time.time()
             completed = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {
-                    pool.submit(upload_file_resilient, client, session, f"{HDFS_MEDIA_DIR}/{fn}", local_path): fn
+                    pool.submit(upload_file_resilient, client, f"{HDFS_MEDIA_DIR}/{fn}", local_path): fn
                     for fn, local_path in to_upload
                 }
                 for fut in as_completed(futures):
                     fut.result()
                     completed += 1
-                    if completed % 100 == 0 or completed == total:
+                    if completed % 25 == 0 or completed == total:
                         elapsed = time.time() - start
-                        print(f"[HDFS] Uploaded {completed}/{total} media files ({elapsed:.1f}s)...")
+                        print(f"[HDFS] Uploaded {completed}/{total} media files ({elapsed:.1f}s)...", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Fault-tolerant parallel incremental HDFS uploader")
     parser.add_argument("--force", action="store_true", help="Re-upload and overwrite all media files")
-    parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel upload lanes (default: 4)")
+    parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel upload lanes (default: 8)")
     args = parser.parse_args()
     upload_to_hdfs(force=args.force, workers=args.workers)
