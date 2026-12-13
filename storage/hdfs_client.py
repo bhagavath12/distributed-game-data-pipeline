@@ -25,11 +25,13 @@ HDFS_MEDIA_DIR = "/project/raw/media"
 COOLDOWN_SECONDS = 60
 REPLICATION_FACTOR = 4
 MAX_UPLOAD_WORKERS = 8
+SYNC_TIMEOUT_SECONDS = 180
 ALL_DATANODE_IPS = list(CLUSTER_NODES.keys())
 
 
-def check_replication_ports():
+def check_replication_ports() -> list[str]:
     print("\n[HDFS] Checking WebHDFS (9864) & Replication Transfer (9866) ports on all 4 DataNodes:", flush=True)
+    online_ips = []
     for ip in ALL_DATANODE_IPS:
         name = CLUSTER_NODES[ip]
         p9864 = False
@@ -46,12 +48,14 @@ def check_replication_ports():
             pass
 
         if p9864 and p9866:
+            online_ips.append(ip)
             print(f"  [ONLINE]   {name} ({ip}) - ports 9864 & 9866 open", flush=True)
         elif p9864 and not p9866:
             print(f"  [WARNING]  {name} ({ip}) - port 9864 open, but 9866 BLOCKED (run: sudo ufw allow in on tailscale0)", flush=True)
         else:
             print(f"  [OFFLINE]  {name} ({ip}) - unreachable, will bypass on error", flush=True)
     print(flush=True)
+    return online_ips
 
 
 class FaultTolerantHDFSSession(requests.Session):
@@ -60,7 +64,7 @@ class FaultTolerantHDFSSession(requests.Session):
         self.datanode_ips = datanode_ips or list(ALL_DATANODE_IPS)
         self.bad_hosts = {}
         self._lock = threading.Lock()
-        adapter = HTTPAdapter(pool_connections=MAX_UPLOAD_WORKERS * 2, pool_maxsize=MAX_UPLOAD_WORKERS * 2)
+        adapter = HTTPAdapter(pool_connections=MAX_UPLOAD_WORKERS * 4, pool_maxsize=MAX_UPLOAD_WORKERS * 4)
         self.mount("http://", adapter)
 
     def mark_host_bad(self, host: str, reason: str = "connection error"):
@@ -132,6 +136,66 @@ def get_existing_hdfs_media(client: InsecureClient) -> dict:
         return {}
 
 
+def get_file_replica_hosts(session: FaultTolerantHDFSSession, hdfs_path: str) -> set[str]:
+    url = f"{HDFS_URL}/webhdfs/v1{hdfs_path}?op=GETFILEBLOCKLOCATIONS"
+    try:
+        resp = session.get(url, timeout=(3, 15))
+        resp.raise_for_status()
+        locations = resp.json().get("BlockLocations", {}).get("BlockLocation", [])
+        if not locations:
+            return set(ALL_DATANODE_IPS)
+        common_hosts = None
+        for loc in locations:
+            hosts = set(loc.get("hosts", [])) | {n.split(":")[0] for n in loc.get("names", [])}
+            common_hosts = hosts if common_hosts is None else (common_hosts & hosts)
+        return common_hosts or set()
+    except Exception:
+        return set()
+
+
+def wait_for_network_replication(session: FaultTolerantHDFSSession, hdfs_paths: list[str], online_ips: list[str]):
+    total_files = len(hdfs_paths)
+    if total_files == 0:
+        return
+
+    online_set = set(online_ips)
+    offline_names = [CLUSTER_NODES[ip] for ip in ALL_DATANODE_IPS if ip not in online_set]
+    offline_note = f" | Offline (will auto-sync on reconnect): {', '.join(offline_names)}" if offline_names else ""
+
+    if len(online_ips) <= 1:
+        print(f"[HDFS Stage 2/2 - Network Sync] Only 1 node online ({CLUSTER_NODES[online_ips[0]]}); all {total_files}/{total_files} files stored locally{offline_note}.", flush=True)
+        return
+
+    print(f"\n[HDFS Stage 2/2 - Network Sync] Verifying physical block replication across all {len(online_ips)}/{len(ALL_DATANODE_IPS)} online nodes...", flush=True)
+    start = time.time()
+    while True:
+        per_node_counts = {ip: 0 for ip in online_ips}
+        fully_synced = 0
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            for hosts in pool.map(lambda p: get_file_replica_hosts(session, p), hdfs_paths):
+                for ip in online_ips:
+                    if ip in hosts:
+                        per_node_counts[ip] += 1
+                if online_set.issubset(hosts):
+                    fully_synced += 1
+
+        node_summary = ", ".join(f"{CLUSTER_NODES[ip]}: {per_node_counts[ip]}/{total_files}" for ip in online_ips)
+        elapsed = time.time() - start
+
+        if fully_synced == total_files:
+            print(f"[HDFS Stage 2/2 - Network Sync] COMPLETE ({elapsed:.1f}s): All {total_files}/{total_files} files verified across all {len(online_ips)} online nodes ({node_summary}){offline_note}.", flush=True)
+            return
+
+        print(f"[HDFS Stage 2/2 - Network Sync] {fully_synced}/{total_files} files synced across all {len(online_ips)} online nodes ({node_summary}) [{elapsed:.1f}s]...", flush=True)
+
+        if elapsed >= SYNC_TIMEOUT_SECONDS:
+            print(f"[WARNING] Network sync reached {SYNC_TIMEOUT_SECONDS}s timeout with {fully_synced}/{total_files} files fully synced ({node_summary}). Remaining blocks will continue replicating in background.", flush=True)
+            return
+
+        time.sleep(3.0)
+
+
 def get_hdfs_client() -> InsecureClient:
     session = FaultTolerantHDFSSession(ALL_DATANODE_IPS)
     return InsecureClient(HDFS_URL, user="root", session=session)
@@ -139,14 +203,17 @@ def get_hdfs_client() -> InsecureClient:
 
 def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
     check_cluster_nodes("HDFS Pre-Flight")
-    check_replication_ports()
+    online_ips = check_replication_ports()
 
     session = FaultTolerantHDFSSession(ALL_DATANODE_IPS)
     client = InsecureClient(HDFS_URL, user="root", session=session)
+    tracked_hdfs_paths = []
 
     if os.path.exists(LOCAL_JSON):
-        upload_file_resilient(client, "/project/raw/metadata/games_raw.json", LOCAL_JSON)
-        print(f"[HDFS] Uploaded games_raw.json (replication={REPLICATION_FACTOR} across all 4 laptops)", flush=True)
+        json_hdfs_path = "/project/raw/metadata/games_raw.json"
+        upload_file_resilient(client, json_hdfs_path, LOCAL_JSON)
+        tracked_hdfs_paths.append(json_hdfs_path)
+        print(f"[HDFS Stage 1/2 - Local Ingest] Staged games_raw.json on Master (target replication={REPLICATION_FACTOR})", flush=True)
 
     if os.path.isdir(LOCAL_MEDIA_DIR):
         all_files = sorted(
@@ -163,21 +230,23 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
             local_size = os.path.getsize(local_path)
             if local_size == 0:
                 continue
+            hdfs_path = f"{HDFS_MEDIA_DIR}/{fn}"
+            tracked_hdfs_paths.append(hdfs_path)
             hdfs_info = existing.get(fn)
             if hdfs_info and hdfs_info[0] == local_size:
                 skipped += 1
                 if hdfs_info[1] < REPLICATION_FACTOR:
-                    to_upgrade_rep.append(f"{HDFS_MEDIA_DIR}/{fn}")
+                    to_upgrade_rep.append(hdfs_path)
             else:
                 to_upload.append((fn, local_path))
 
         if to_upgrade_rep:
-            print(f"[HDFS] Setting replication={REPLICATION_FACTOR} on {len(to_upgrade_rep)} existing media files...", flush=True)
+            print(f"[HDFS Stage 1/2 - Local Ingest] Setting replication={REPLICATION_FACTOR} on {len(to_upgrade_rep)} existing media files...", flush=True)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 list(pool.map(lambda p: client.set_replication(p, REPLICATION_FACTOR), to_upgrade_rep))
 
         total = len(to_upload)
-        print(f"[HDFS] Media sync: {skipped} already in HDFS (skipped), {total} missing/new to upload (lanes={workers}, replication={REPLICATION_FACTOR}).", flush=True)
+        print(f"[HDFS Stage 1/2 - Local Ingest] Media queue: {skipped} already staged (skipped), {total} new to stage on Master (lanes={workers}, target replication={REPLICATION_FACTOR}).", flush=True)
 
         if total > 0:
             start = time.time()
@@ -190,14 +259,16 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
                 for fut in as_completed(futures):
                     fut.result()
                     completed += 1
-                    if completed % 25 == 0 or completed == total:
+                    if completed % 50 == 0 or completed == total:
                         elapsed = time.time() - start
-                        print(f"[HDFS] Uploaded {completed}/{total} media files ({elapsed:.1f}s)...", flush=True)
+                        print(f"[HDFS Stage 1/2 - Local Ingest] Staged {completed}/{total} files on Master ({elapsed:.1f}s)...", flush=True)
+
+    wait_for_network_replication(session, tracked_hdfs_paths, online_ips)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Fault-tolerant parallel incremental HDFS uploader")
+    parser = argparse.ArgumentParser(description="Fault-tolerant parallel incremental HDFS uploader with network sync verification")
     parser.add_argument("--force", action="store_true", help="Re-upload and overwrite all media files")
-    parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel upload lanes (default: 8)")
+    parser.add_argument("--workers", type=int, default=MAX_UPLOAD_WORKERS, help="Parallel local ingest lanes (default: 8)")
     args = parser.parse_args()
     upload_to_hdfs(force=args.force, workers=args.workers)
