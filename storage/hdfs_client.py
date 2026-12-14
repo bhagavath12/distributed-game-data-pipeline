@@ -25,7 +25,7 @@ LOCAL_MEDIA_DIR = "data/media"
 HDFS_META_DIR = "/project/raw/metadata"
 HDFS_MEDIA_DIR = "/project/raw/media"
 COOLDOWN_SECONDS = 60
-REPLICATION_FACTOR = 4
+REPLICATION_FACTOR = 3
 MAX_UPLOAD_WORKERS = 8
 STALL_TIMEOUT_SECONDS = 120
 PRINT_BLOCK_STEP = 50
@@ -140,12 +140,13 @@ def get_existing_hdfs_media(client: InsecureClient) -> dict:
         return {}
 
 
-def get_cluster_jmx_stats(session: FaultTolerantHDFSSession) -> tuple[int, dict[str, tuple[int, int]]]:
+def get_cluster_jmx_stats(session: FaultTolerantHDFSSession) -> tuple[int, int, dict[str, tuple[int, int]]]:
     """
     Query NameNode JMX in 2 lightweight HTTP calls (~10ms total).
-    Returns: (pending_replication_blocks, {ip: (num_blocks, used_bytes)})
+    Returns: (pending_replication_blocks, under_replicated_blocks, {ip: (num_blocks, used_bytes)})
     """
     pending_rep = 0
+    under_rep = 0
     node_stats: dict[str, tuple[int, int]] = {}
 
     try:
@@ -154,8 +155,9 @@ def get_cluster_jmx_stats(session: FaultTolerantHDFSSession) -> tuple[int, dict[
         beans1 = r1.json().get("beans", [])
         if beans1:
             pending_rep = int(beans1[0].get("PendingReplicationBlocks", 0))
+            under_rep = int(beans1[0].get("UnderReplicatedBlocks", beans1[0].get("LowRedundancyBlocks", 0)))
     except Exception:
-        return 0, {}
+        return 0, 0, {}
 
     try:
         r2 = session.get(f"{HDFS_URL}/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo", timeout=(3, 10))
@@ -177,9 +179,9 @@ def get_cluster_jmx_stats(session: FaultTolerantHDFSSession) -> tuple[int, dict[
                         int(info.get("usedSpace", 0)),
                     )
     except Exception:
-        return pending_rep, {}
+        return pending_rep, under_rep, {}
 
-    return pending_rep, node_stats
+    return pending_rep, under_rep, node_stats
 
 
 def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min_blocks: int, online_ips: list[str]):
@@ -191,21 +193,21 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
     start = time.time()
     last_progress_time = start
     best_progress = (-1, -1)
-    last_printed_min_blocks = -1
+    last_printed_replicas = -1
 
+    initial_eff_rep = min(REPLICATION_FACTOR, len(active_ips))
     print(
-        f"\n[HDFS Stage 2/2 - Network Sync] Waiting for 100% physical block replication across all "
-        f"{len(active_ips)}/{len(ALL_DATANODE_IPS)} online nodes (printing every {PRINT_BLOCK_STEP} blocks)...",
+        f"\n[HDFS Stage 2/2 - Network Sync] Waiting for replication={initial_eff_rep} across "
+        f"{len(active_ips)}/{len(ALL_DATANODE_IPS)} online nodes (printing every {PRINT_BLOCK_STEP} replicas)...",
         flush=True,
     )
 
     while True:
-        pending_rep, node_stats = get_cluster_jmx_stats(session)
+        pending_rep, under_rep, node_stats = get_cluster_jmx_stats(session)
         if not node_stats:
             time.sleep(3.0)
             continue
 
-        # Drop a worker only if NameNode itself removes it from LiveNodes for 3 consecutive polls
         still_active = []
         for ip in active_ips:
             if ip == MASTER_IP or ip in node_stats:
@@ -216,7 +218,7 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
                 if missing_strikes[ip] >= OFFLINE_GRACE_POLLS:
                     print(
                         f"[WARNING] Node {CLUSTER_NODES[ip]} ({ip}) left NameNode LiveNodes! "
-                        f"Excluding from wait target (will auto-sync on reconnect).",
+                        f"Excluding from wait target (HDFS will heal replicas onto surviving nodes).",
                         flush=True,
                     )
                 else:
@@ -224,7 +226,7 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
         active_ips = still_active
 
         offline_names = [CLUSTER_NODES[ip] for ip in ALL_DATANODE_IPS if ip not in set(active_ips)]
-        offline_note = f" | Offline (auto-sync on reconnect): {', '.join(offline_names)}" if offline_names else ""
+        offline_note = f" | Offline: {', '.join(offline_names)}" if offline_names else ""
 
         if len(active_ips) <= 1:
             only_name = CLUSTER_NODES[active_ips[0]] if active_ips else CLUSTER_NODES[MASTER_IP]
@@ -234,12 +236,12 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
             )
             return
 
+        effective_rep = min(REPLICATION_FACTOR, len(active_ips))
         max_live_blocks = max((node_stats.get(ip, (0, 0))[0] for ip in active_ips), default=0)
         target_blocks = max(expected_min_blocks, max_live_blocks)
+        target_total_replicas = target_blocks * effective_rep
 
         per_node_parts = []
-        all_synced = True
-        min_blocks = target_blocks
         total_blocks_sum = 0
         total_bytes_sum = 0
 
@@ -247,19 +249,21 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
             num_blocks, used_bytes = node_stats.get(ip, (0, 0))
             total_blocks_sum += num_blocks
             total_bytes_sum += used_bytes
-            min_blocks = min(min_blocks, num_blocks)
             used_mb = used_bytes / (1024 * 1024)
-            per_node_parts.append(f"{CLUSTER_NODES[ip]}: {num_blocks}/{target_blocks} blocks ({used_mb:.1f} MB)")
-            if num_blocks < target_blocks:
-                all_synced = False
+            per_node_parts.append(f"{CLUSTER_NODES[ip]}: {num_blocks} ({used_mb:.1f} MB)")
 
         summary = ", ".join(per_node_parts)
         elapsed = time.time() - start
 
+        if len(active_ips) >= REPLICATION_FACTOR:
+            all_synced = (total_blocks_sum >= target_total_replicas) and (under_rep == 0)
+        else:
+            all_synced = total_blocks_sum >= target_total_replicas
+
         if all_synced:
             print(
-                f"[HDFS Stage 2/2 - Network Sync] COMPLETE ({elapsed:.1f}s): All {len(active_ips)} online nodes "
-                f"hold 100% of blocks ({summary}){offline_note}.",
+                f"[HDFS Stage 2/2 - Network Sync] COMPLETE ({elapsed:.1f}s): Replicas {total_blocks_sum}/{target_total_replicas} "
+                f"(rep={effective_rep}, under-rep={under_rep}) | {summary}{offline_note}.",
                 flush=True,
             )
             return
@@ -269,28 +273,27 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
             best_progress = progress_now
             last_progress_time = time.time()
 
-        if last_printed_min_blocks == -1 or (min_blocks - last_printed_min_blocks) >= PRINT_BLOCK_STEP:
-            last_printed_min_blocks = min_blocks
+        if last_printed_replicas == -1 or (total_blocks_sum - last_printed_replicas) >= PRINT_BLOCK_STEP:
+            last_printed_replicas = total_blocks_sum
             print(
-                f"[HDFS Stage 2/2 - Network Sync] {summary} | active queue: {pending_rep} [{elapsed:.1f}s]...",
+                f"[HDFS Stage 2/2 - Network Sync] Replicas: {total_blocks_sum}/{target_total_replicas} "
+                f"(rep={effective_rep}) | {summary} | queue: {pending_rep}, under-rep: {under_rep} [{elapsed:.1f}s]...",
                 flush=True,
             )
 
         if (time.time() - last_progress_time) >= STALL_TIMEOUT_SECONDS:
-            lagging = [
-                ip for ip in active_ips
-                if ip != MASTER_IP and node_stats.get(ip, (0, 0))[0] < target_blocks
-            ]
-            if lagging:
-                dropped = lagging[0]
+            non_master = [ip for ip in active_ips if ip != MASTER_IP]
+            if non_master:
+                dropped = min(non_master, key=lambda ip: node_stats.get(ip, (0, 0))[0])
                 print(
-                    f"[WARNING] Node {CLUSTER_NODES[dropped]} ({dropped}) stalled with 0 progress for "
-                    f"{STALL_TIMEOUT_SECONDS}s. Dropping from wait target so pipeline can proceed.",
+                    f"[WARNING] Cluster stalled with 0 progress for {STALL_TIMEOUT_SECONDS}s "
+                    f"(Replicas: {total_blocks_sum}/{target_total_replicas}, under-rep: {under_rep}). "
+                    f"Dropping lowest-count worker {CLUSTER_NODES[dropped]} ({dropped}) from wait target.",
                     flush=True,
                 )
                 active_ips.remove(dropped)
                 last_progress_time = time.time()
-                last_printed_min_blocks = -1
+                last_printed_replicas = -1
                 continue
             return
 
@@ -324,7 +327,7 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
         existing = {} if force else get_existing_hdfs_media(client)
 
         to_upload = []
-        to_upgrade_rep = []
+        to_update_rep = []
         skipped = 0
         for fn in all_files:
             local_path = os.path.join(LOCAL_MEDIA_DIR, fn)
@@ -336,15 +339,15 @@ def upload_to_hdfs(force: bool = False, workers: int = MAX_UPLOAD_WORKERS):
             hdfs_info = existing.get(fn)
             if hdfs_info and hdfs_info[0] == local_size:
                 skipped += 1
-                if hdfs_info[1] < REPLICATION_FACTOR:
-                    to_upgrade_rep.append(hdfs_path)
+                if hdfs_info[1] != REPLICATION_FACTOR:
+                    to_update_rep.append(hdfs_path)
             else:
                 to_upload.append((fn, local_path))
 
-        if to_upgrade_rep:
-            print(f"[HDFS Stage 1/2 - Local Ingest] Setting replication={REPLICATION_FACTOR} on {len(to_upgrade_rep)} existing media files...", flush=True)
+        if to_update_rep:
+            print(f"[HDFS Stage 1/2 - Local Ingest] Setting replication={REPLICATION_FACTOR} on {len(to_update_rep)} existing media files...", flush=True)
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(lambda p: client.set_replication(p, REPLICATION_FACTOR), to_upgrade_rep))
+                list(pool.map(lambda p: client.set_replication(p, REPLICATION_FACTOR), to_update_rep))
 
         total = len(to_upload)
         print(f"[HDFS Stage 1/2 - Local Ingest] Media queue: {skipped} already staged (skipped), {total} new to stage on Master (lanes={workers}, target replication={REPLICATION_FACTOR}).", flush=True)
