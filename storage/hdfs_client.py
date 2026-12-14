@@ -13,15 +13,16 @@ from dotenv import load_dotenv
 from hdfs import InsecureClient
 from hdfs.util import HdfsError
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
 from storage.cluster_health import CLUSTER_NODES, MASTER_IP, check_cluster_nodes
 
-load_dotenv()
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 HDFS_HOST = os.getenv("HDFS_HOST", MASTER_IP)
 HDFS_URL = f"http://{HDFS_HOST}:9870"
-LOCAL_JSON = "data/raw/games_raw.json"
-LOCAL_MEDIA_DIR = "data/media"
+LOCAL_JSON = os.path.join(PROJECT_ROOT, "data", "raw", "games_raw.json")
+LOCAL_MEDIA_DIR = os.path.join(PROJECT_ROOT, "data", "media")
 HDFS_META_DIR = "/project/raw/metadata"
 HDFS_MEDIA_DIR = "/project/raw/media"
 COOLDOWN_SECONDS = 60
@@ -208,6 +209,7 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
             time.sleep(3.0)
             continue
 
+        node_dropped = False
         still_active = []
         for ip in active_ips:
             if ip == MASTER_IP or ip in node_stats:
@@ -216,6 +218,7 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
             else:
                 missing_strikes[ip] = missing_strikes.get(ip, 0) + 1
                 if missing_strikes[ip] >= OFFLINE_GRACE_POLLS:
+                    node_dropped = True
                     print(
                         f"[WARNING] Node {CLUSTER_NODES[ip]} ({ip}) left NameNode LiveNodes! "
                         f"Excluding from wait target (HDFS will heal replicas onto surviving nodes).",
@@ -224,6 +227,11 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
                 else:
                     still_active.append(ip)
         active_ips = still_active
+
+        if node_dropped:
+            best_progress = (-1, -1)
+            last_progress_time = time.time()
+            last_printed_replicas = -1
 
         offline_names = [CLUSTER_NODES[ip] for ip in ALL_DATANODE_IPS if ip not in set(active_ips)]
         offline_note = f" | Offline: {', '.join(offline_names)}" if offline_names else ""
@@ -292,6 +300,7 @@ def wait_for_network_replication(session: FaultTolerantHDFSSession, expected_min
                     flush=True,
                 )
                 active_ips.remove(dropped)
+                best_progress = (-1, -1)
                 last_progress_time = time.time()
                 last_printed_replicas = -1
                 continue
