@@ -20,3 +20,4 @@ Thumbs.db
 analytics/output/*.png
 data/
 *.pyc
+data_full_backup/

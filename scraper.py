@@ -329,7 +329,7 @@ def scrape_itchio(limit: int = 350):
 
 def main():
     parser = argparse.ArgumentParser(description="Unified PC & Indie Game Scraper")
-    parser.add_argument("--limit", type=int, default=350, help="Max games per site (default: 350)")
+    parser.add_argument("--limit", type=int, default=370, help="Max games per site (default: 350)")
     args = parser.parse_args()
 
     os.makedirs(RAW_DIR, exist_ok=True)

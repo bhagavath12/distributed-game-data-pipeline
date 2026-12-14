@@ -118,18 +118,39 @@ PRESET_QUERIES = {
         """,
     ),
     "7": (
-        "Relational Query 7: Games with Verified HDFS Media Pointers (4-Table JOIN)",
+        "Relational Query 7: Storefront Price-Tier Market Segmentation (3-Table JOIN)",
         """
-        SELECT g.display_title AS game,
-               s.name AS store,
-               gl.price_usd,
-               ma.hdfs_path
-        FROM media_assets ma
-        JOIN games g ON ma.game_id = g.game_id
-        JOIN sources s ON ma.source_id = s.source_id
-        JOIN game_listings gl ON g.game_id = gl.game_id AND s.source_id = gl.source_id
-        ORDER BY g.display_title
-        LIMIT 12;
+        WITH tiered AS (
+            SELECT s.name AS storefront,
+                   g.game_id,
+                   gl.price_usd,
+                   gl.discount_percent,
+                   CASE
+                       WHEN gl.price_usd = 0 THEN 'Free ($0)'
+                       WHEN gl.price_usd < 10 THEN 'Budget ($0.01-$9.99)'
+                       WHEN gl.price_usd < 30 THEN 'Mid-Tier ($10-$29.99)'
+                       ELSE 'Premium ($30+)'
+                   END AS price_tier,
+                   CASE
+                       WHEN gl.price_usd = 0 THEN 1
+                       WHEN gl.price_usd < 10 THEN 2
+                       WHEN gl.price_usd < 30 THEN 3
+                       ELSE 4
+                   END AS tier_order
+            FROM game_listings gl
+            JOIN games g ON gl.game_id = g.game_id
+            JOIN sources s ON gl.source_id = s.source_id
+            WHERE gl.price_usd IS NOT NULL
+        )
+        SELECT storefront,
+               price_tier,
+               COUNT(*) AS listings,
+               ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (PARTITION BY storefront), 1) AS store_share_pct,
+               ROUND(AVG(price_usd)::numeric, 2) AS avg_price_usd,
+               ROUND(AVG(discount_percent)::numeric, 1) AS avg_discount_pct
+        FROM tiered
+        GROUP BY storefront, price_tier, tier_order
+        ORDER BY storefront, tier_order;
         """,
     ),
     "8": (
@@ -142,6 +163,21 @@ PRESET_QUERIES = {
         UNION ALL SELECT 'media_assets', COUNT(*) FROM media_assets
         UNION ALL SELECT 'sources', COUNT(*) FROM sources
         ORDER BY rows DESC;
+        """,
+    ),
+    "9": (
+        "Audit: Games with Verified HDFS Media Pointers (4-Table JOIN)",
+        """
+        SELECT g.display_title AS game,
+               s.name AS store,
+               gl.price_usd,
+               ma.hdfs_path
+        FROM media_assets ma
+        JOIN games g ON ma.game_id = g.game_id
+        JOIN sources s ON ma.source_id = s.source_id
+        JOIN game_listings gl ON g.game_id = gl.game_id AND s.source_id = gl.source_id
+        ORDER BY g.display_title
+        LIMIT 12;
         """,
     ),
 }
