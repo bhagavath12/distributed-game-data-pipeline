@@ -44,19 +44,30 @@ PRESET_QUERIES = {
         """,
     ),
     "3": (
-        "Relational Query 3: Top 15 Biggest Discounts Across Stores (3-Table JOIN)",
+        "Relational Query 3: Top 5 Biggest Discounts per Storefront (3-Table JOIN)",
         """
-        SELECT g.display_title AS game,
-               s.name AS store,
-               gl.original_price_usd AS orig_usd,
-               gl.price_usd AS sale_usd,
-               gl.discount_percent AS discount_pct
-        FROM game_listings gl
-        JOIN games g ON gl.game_id = g.game_id
-        JOIN sources s ON gl.source_id = s.source_id
-        WHERE gl.discount_percent > 0
-        ORDER BY gl.discount_percent DESC, gl.price_usd ASC
-        LIMIT 15;
+        WITH ranked_discounts AS (
+            SELECT s.name AS store,
+                   g.display_title AS game,
+                   gl.original_price_usd AS orig_usd,
+                   gl.price_usd AS sale_usd,
+                   ROUND(COALESCE(gl.original_price_usd - gl.price_usd, 0)::numeric, 2) AS savings_usd,
+                   gl.discount_percent AS discount_pct,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY s.name
+                       ORDER BY gl.discount_percent DESC,
+                                COALESCE(gl.original_price_usd - gl.price_usd, 0) DESC,
+                                g.display_title ASC
+                   ) AS rn
+            FROM game_listings gl
+            JOIN games g ON gl.game_id = g.game_id
+            JOIN sources s ON gl.source_id = s.source_id
+            WHERE gl.discount_percent > 0
+        )
+        SELECT store, game, orig_usd, sale_usd, savings_usd, discount_pct
+        FROM ranked_discounts
+        WHERE rn <= 5
+        ORDER BY store, discount_pct DESC, savings_usd DESC;
         """,
     ),
     "4": (
